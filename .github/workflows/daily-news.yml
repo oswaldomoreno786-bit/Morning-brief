@@ -1,0 +1,35 @@
+name: The Morning Brief
+
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-newspaper:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install feedparser ebooklib beautifulsoup4
+
+      - name: Generate newspaper
+        run: python generate_news.py
+
+      - name: Save newspaper
+        uses: actions/upload-artifact@v4
+        with:
+          name: morning-brief
+          path: morning-brief.epub
+          retention-days: 7
