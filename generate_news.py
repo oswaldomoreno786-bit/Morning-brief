@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 from urllib.request import Request, urlopen
 from itertools import zip_longest
 import re
+import trafilatura
 
 today = datetime.now(ZoneInfo("America/Chicago"))
 date = today.strftime("%B %d, %Y")
@@ -127,6 +128,7 @@ def fetch_feed(url):
         print("Feed unavailable:", url, error)
         return None
 
+
 def article_body(article):
     candidates = [
         article.get("summary", ""),
@@ -143,6 +145,44 @@ def article_body(article):
         key=lambda p: len(" ".join(p)),
         default=[]
     )
+
+    link = article.get("link", "")
+
+    if len(" ".join(paragraphs).split()) < 250:
+        if link.startswith(("https://", "http://")):
+            try:
+                print("Fetching article:", link)
+
+                request = Request(
+                    link,
+                    headers={
+                        "User-Agent": "MorningBrief/3.0"
+                    }
+                )
+
+                with urlopen(request, timeout=15) as response:
+                    html = response.read()
+
+                extracted = trafilatura.extract(
+                    html,
+                    include_comments=False,
+                    include_tables=False,
+                    include_links=False,
+                    favor_precision=True
+                )
+
+                if extracted:
+                    full_paragraphs = [
+                        p.strip()
+                        for p in extracted.splitlines()
+                        if p.strip()
+                    ]
+
+                    if len(" ".join(full_paragraphs).split()) > len(" ".join(paragraphs).split()):
+                        paragraphs = full_paragraphs
+
+            except Exception as error:
+                print("Using RSS fallback:", error)
 
     if not paragraphs:
         return "<p>No description supplied.</p>"
@@ -166,6 +206,7 @@ def article_body(article):
         remaining -= len(selected)
 
     return "".join(result)
+
 
 book = epub.EpubBook()
 book.set_identifier(
