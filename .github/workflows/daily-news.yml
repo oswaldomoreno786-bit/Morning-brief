@@ -22,7 +22,8 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-       run: pip install feedparser ebooklib beautifulsoup4 trafilatura
+        run: pip install feedparser ebooklib beautifulsoup4 trafilatura
+
       - name: Generate newspaper
         run: python generate_news.py
 
