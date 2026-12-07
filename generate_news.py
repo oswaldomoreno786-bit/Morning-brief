@@ -17,12 +17,19 @@ date = today.strftime("%B %d, %Y")
 sections = {
     "US News": [
         "https://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml",
-        "https://www.npr.org/rss/rss.php?id=1003"
+        "https://www.npr.org/rss/rss.php?id=1003",
+        "https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss",
+        "https://moxie.foxnews.com/google-publisher/us.xml",
+        "https://moxie.foxnews.com/google-publisher/politics.xml"
     ],
     "World News": [
         "https://feeds.bbci.co.uk/news/world/rss.xml",
         "https://www.npr.org/rss/rss.php?id=1004",
-        "https://www.aljazeera.com/xml/rss/all.xml"
+        "https://www.aljazeera.com/xml/rss/all.xml",
+        "https://flipboard.com/@associatedpress/top-stories-u7govdf1z.rss"
+    ],
+    "Mexico News": [
+        "https://mexiconewsdaily.com/feed/"
     ],
     "Military & Defense": [
         "https://www.defensenews.com/arc/outboundfeeds/rss/",
@@ -39,13 +46,25 @@ sections = {
     ],
     "Automotive & Motorsport": [
         "https://www.autosport.com/rss/feed/all",
-        "https://www.motor1.com/rss/news/all/"
+        "https://www.motor1.com/rss/news/all/",
+        "https://www.thedrive.com/feed"
     ],
     "Technology & Gaming": [
         "https://www.pcgamer.com/rss/",
         "https://arstechnica.com/feed/",
         "https://traxion.gg/feed/"
     ]
+}
+
+story_limits = {
+    "US News": 5,
+    "World News": 4,
+    "Mexico News": 3,
+    "Military & Defense": 3,
+    "Economy & Markets": 3,
+    "Illinois & Local News": 3,
+    "Automotive & Motorsport": 4,
+    "Technology & Gaming": 3
 }
 
 verses = [
@@ -65,11 +84,12 @@ verses = [
     "Let every man be swift to hear, slow to speak, slow to wrath. — James 1:19"
 ]
 
-MAX_STORIES = 3
 MAX_WORDS = 650
 
 seen_titles = []
 seen_links = set()
+feed_cache = {}
+
 
 def clean_text(html):
     soup = BeautifulSoup(html or "", "html.parser")
@@ -89,6 +109,7 @@ def clean_text(html):
         paragraphs = [text] if text else []
 
     return paragraphs
+
 
 def duplicate(title, link):
     normalized = re.sub(
@@ -111,21 +132,29 @@ def duplicate(title, link):
 
     return False
 
+
 def fetch_feed(url):
+    if url in feed_cache:
+        return feed_cache[url]
+
     try:
         request = Request(
             url,
-            headers={"User-Agent": "MorningBrief/2.0 RSS Reader"}
+            headers={
+                "User-Agent": "MorningBrief/4.0 RSS Reader"
+            }
         )
 
         with urlopen(request, timeout=20) as response:
             feed = feedparser.parse(response.read())
 
         print(url, ":", len(feed.entries), "stories")
+        feed_cache[url] = feed
         return feed
 
     except Exception as error:
         print("Feed unavailable:", url, error)
+        feed_cache[url] = None
         return None
 
 
@@ -156,7 +185,7 @@ def article_body(article):
                 request = Request(
                     link,
                     headers={
-                        "User-Agent": "MorningBrief/3.0"
+                        "User-Agent": "MorningBrief/4.0"
                     }
                 )
 
@@ -184,34 +213,64 @@ def article_body(article):
             except Exception as error:
                 print("Using RSS fallback:", error)
 
+    paragraphs = [
+        p for p in paragraphs
+        if p.strip().lower() not in {
+            "published",
+            "- published",
+            "advertisement",
+            "read more",
+            "continue reading"
+        }
+    ]
+
     if not paragraphs:
         return "<p>No description supplied.</p>"
 
     result = []
     remaining = MAX_WORDS
+    truncated = False
 
     for paragraph in paragraphs:
         words = paragraph.split()
 
         if remaining <= 0:
+            truncated = True
             break
 
-        selected = words[:remaining]
-        text = " ".join(selected)
-
         if len(words) > remaining:
-            text += "..."
+            text = " ".join(words[:remaining])
 
-        result.append(f"<p>{escape(text)}</p>")
-        remaining -= len(selected)
+            endings = list(
+                re.finditer(r"[.!?](?=\s|$)", text)
+            )
+
+            if endings:
+                text = text[:endings[-1].end()]
+            else:
+                text += "..."
+
+            result.append(f"<p>{escape(text)}</p>")
+            truncated = True
+            break
+
+        result.append(f"<p>{escape(paragraph)}</p>")
+        remaining -= len(words)
+
+    if truncated:
+        result.append(
+            "<p><i>Article shortened for this edition.</i></p>"
+        )
 
     return "".join(result)
 
 
 book = epub.EpubBook()
+
 book.set_identifier(
     "morning-brief-" + today.strftime("%Y-%m-%d")
 )
+
 book.set_title("The Morning Brief — " + date)
 book.set_language("en")
 book.add_author("The Morning Brief")
@@ -321,6 +380,7 @@ for i, (name, urls) in enumerate(sections.items()):
             ])
 
     count = 0
+    limit = story_limits.get(name, 3)
 
     for group in zip_longest(*feed_groups):
         for item in group:
@@ -337,9 +397,28 @@ for i, (name, urls) in enumerate(sections.items()):
 
             body = article_body(article)
 
+            published = article.get(
+                "published_parsed"
+            ) or article.get("updated_parsed")
+
+            published_text = ""
+
+            if published:
+                try:
+                    published_text = datetime(
+                        *published[:6]
+                    ).strftime("%B %d, %Y")
+                except Exception:
+                    pass
+
+            source_line = source
+
+            if published_text:
+                source_line += " — " + published_text
+
             content += f"""
             <h2>{escape(title)}</h2>
-            <p class="source">{escape(source)}</p>
+            <p class="source">{escape(source_line)}</p>
             {body}
             """
 
@@ -353,16 +432,19 @@ for i, (name, urls) in enumerate(sections.items()):
             count += 1
             total_stories += 1
 
-            if count >= MAX_STORIES:
+            if count >= limit:
                 break
 
-        if count >= MAX_STORIES:
+        if count >= limit:
             break
 
     if count == 0:
         content += "<p>No stories available today.</p>"
 
-    content += '<p><a href="front.xhtml">Back to Front Page</a></p>'
+    content += (
+        '<p><a href="front.xhtml">'
+        'Back to Front Page</a></p>'
+    )
 
     chapter.content = content
     chapter.add_item(css)
@@ -377,5 +459,5 @@ book.spine = ["nav"] + chapters
 
 epub.write_epub("morning-brief.epub", book)
 
-print("The Morning Brief generated successfully!")
+print("The Morning Brief V4 generated successfully!")
 print("Total stories:", total_stories)
