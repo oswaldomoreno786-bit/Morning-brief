@@ -7,10 +7,20 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: morning-brief
+  cancel-in-progress: false
 
 jobs:
   generate-newspaper:
     runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
       - name: Checkout repository
@@ -33,3 +43,88 @@ jobs:
           name: morning-brief
           path: morning-brief.epub
           retention-days: 7
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Create public catalog
+        run: |
+          mkdir -p public
+          python - <<'PY'
+          from ebooklib import epub, ITEM_DOCUMENT
+          from bs4 import BeautifulSoup
+          from datetime import datetime, timezone
+          from xml.sax.saxutils import escape
+
+          now = datetime.now(timezone.utc)
+          date = now.strftime("%B %d, %Y")
+          stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          original = epub.read_epub("morning-brief.epub")
+          book = epub.EpubBook()
+          book.set_identifier("morning-brief-" + stamp)
+          book.set_title("The Morning Brief - " + date)
+          book.set_language("en")
+          book.add_author("The Morning Brief")
+
+          content = ["<h1>The Morning Brief</h1>", f"<p>{date}</p>"]
+
+          for item in original.get_items_of_type(ITEM_DOCUMENT):
+              soup = BeautifulSoup(item.get_content(), "html.parser")
+              for tag in soup.find_all(["h1", "h2", "h3", "h4", "a"]):
+                  text = escape(tag.get_text(" ", strip=True))
+                  if tag.name == "a":
+                      url = tag.get("href", "")
+                      if url.startswith(("https://", "http://")):
+                          content.append(f'<p><a href="{escape(url, {chr(34): "&quot;"})}">Original article</a></p>')
+                  elif text:
+                      content.append(f"<h2>{text}</h2>")
+
+          chapter = epub.EpubHtml(
+              title="Today's News",
+              file_name="news.xhtml",
+              lang="en"
+          )
+          chapter.content = "".join(content)
+          book.add_item(chapter)
+          book.toc = (chapter,)
+          book.spine = ["nav", chapter]
+          book.add_item(epub.EpubNcx())
+          book.add_item(epub.EpubNav())
+          epub.write_epub("public/morning-brief.epub", book)
+
+          feed = f'''<?xml version="1.0" encoding="UTF-8"?>
+          <feed xmlns="http://www.w3.org/2005/Atom"
+                xmlns:opds="http://opds-spec.org/2010/catalog">
+            <id>urn:morning-brief:catalog</id>
+            <title>The Morning Brief</title>
+            <updated>{stamp}</updated>
+            <link rel="self" href="feed.xml"
+                  type="application/atom+xml;profile=opds-catalog"/>
+            <entry>
+              <id>urn:morning-brief:{stamp}</id>
+              <title>The Morning Brief - {date}</title>
+              <updated>{stamp}</updated>
+              <author><name>The Morning Brief</name></author>
+              <content type="text">Today's headlines and source links.</content>
+              <link rel="http://opds-spec.org/acquisition/open-access"
+                    href="morning-brief.epub"
+                    type="application/epub+zip"/>
+            </entry>
+          </feed>'''
+
+          with open("public/feed.xml", "w", encoding="utf-8") as f:
+              f.write(feed)
+
+          with open("public/index.html", "w") as f:
+              f.write('<h1>The Morning Brief</h1><a href="feed.xml">OPDS Catalog</a>')
+          PY
+
+      - name: Upload Pages files
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
